@@ -84,6 +84,8 @@ import java.util.stream.Stream;
  * interoperable with {@code Hashtable} in programs that rely on its
  * thread safety but not on its synchronization details.
  *
+ *
+ *
  * <p>Retrieval operations (including {@code get}) generally do not
  * block, so may overlap with update operations (including {@code put}
  * and {@code remove}). Retrievals reflect the results of the most
@@ -534,6 +536,18 @@ public class ConcurrentHashMap<K,V> extends AbstractMap<K,V>
      * actual floating point value isn't normally used -- it is
      * simpler to use expressions such as {@code n - (n >>> 2)} for
      * the associated resizing threshold.
+     *
+     * 翻译：
+     *
+     * 解释：负载因子，计算扩容的阈值，比如：数据长度为16，达到扩容的阈值就是 16 * LOAD_FACTOR = 12
+     * 被final修饰表示不永续被修改，参与运算的时候是使用位运算{@code n - (n >>> 2)}并没有使用乘法。
+     * 为什么为0.75？
+     * 负载因子就是空间和时间的平衡点
+     * 比如：设置为0.5，数组最多使用一半的空间，空间利用率就不是很好，但是数组长，数据少，hash冲突会减少，查询效率就会变高！
+     * 设置为1，数组就会占满，空间利用率高，但是数组长，数据多，hash冲突率就会很高，导致效率就很低。
+     *
+     *
+     *
      */
     private static final float LOAD_FACTOR = 0.75f;
 
@@ -757,6 +771,38 @@ public class ConcurrentHashMap<K,V> extends AbstractMap<K,V>
 
     static final <K,V> boolean casTabAt(Node<K,V>[] tab, int i,
                                         Node<K,V> c, Node<K,V> v) {
+        // CAS(compareAndSwap)是乐观锁的一种实现，是CPU的一个指令（lock cmpxchg-Compare and Exchange），这个指令可以将比较和交换用一条指令实现，满足原子性。
+        /**
+         * 在 HotSpot JVM 的源码中（如 hotspot/src/os_cpu/linux_x86/vm/atomic_linux_x86.inline.hpp），这个本地方法会有类似如下的实现：
+         * inline jint Atomic::cmpxchg(jint exchange_value,
+         *                            volatile jint* dest,
+         *                            jint compare_value) {
+         *   int mp = os::is_MP(); // 判断是否是多处理器环境
+         *   __asm__ volatile ("lock cmpxchgl %1,(%3)" // 内联汇编：lock cmpxchg 指令
+         *                     : "=a" (exchange_value)
+         *                     : "r" (exchange_value), "a" (compare_value), "r" (dest)
+         *                     : "cc", "memory");
+         *   return exchange_value;
+         * }
+         * 注：
+         * __asm__ volatile： 表示嵌入汇编代码。
+         *
+         * lock cmpxchgl： 这就是核心的原子指令。l 后缀表示操作的是长字（32位）。
+         *
+         * os::is_MP()： 即使是在单处理器上，为了语义清晰，通常也会加上 lock 前缀。
+         *
+         * CAS存在两个问题：ABA问题和自旋次数过多问题。
+         * ABA问题：
+         *
+         * 加lock就是为了解决CAS导致的ABA问题（因为比较的是值，值虽然一样，但可能已被修改过又改了回来）。
+         * ABA问题也可以通过加版本号来解决，可以借助AtomicStampedReference-compareAndSet(V expectedReference,V newReference,int expectedStamp,int newStamp) 。
+         * ABA并不一定是问题，只关注值不关注过程。如果关注值并且关注过程，那就是问题。
+         * {@link AtomicInteger} 和  {@link AtomicLong}  都没关注ABA问题。
+         *
+         * 自旋次数过多问题：
+         * 因为CAS不会导致线程挂起，他会一直执行cmpxchg指令，执行指令就需要CPU来调度，如果cmpxchg一直不成功，但是还一直重试，这就浪费CPU资源。
+         * 解决方案：类似synchronized，CAS几次后挂起线程，等待资源；也可以指定超时时间；{@link LongAdder} ，将CAS操作的值做一个类似分片的数组，正常CAS针对一个值，现在提供多个值，最后把数组里面的执行到最终结果里面。
+         */
         return U.compareAndSwapObject(tab, ((long)i << ASHIFT) + ABASE, c, v);
     }
 
